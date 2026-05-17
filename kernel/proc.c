@@ -124,6 +124,9 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+p->uid = 0;                  // Initial identity is Root
+  p->gid = 0;                  // Initial identity is Root
+  safestrcpy(p->username, "root", sizeof(p->username));
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -229,6 +232,9 @@ userinit(void)
   p->state = RUNNABLE;
 
   release(&p->lock);
+ p->uid = 0;                  // Set the first process as ADMIN
+  p->gid = 0;
+safestrcpy(p->username, "ADMIN", sizeof(p->username));
 }
 
 // Grow or shrink user memory by n bytes.
@@ -274,7 +280,10 @@ kfork(void)
     release(&np->lock);
     return -1;
   }
-  np->sz = p->sz;
+np->uid = p->uid;
+np->gid = p->gid;
+safestrcpy(np->username, p->username, sizeof(np->username));
+ np->sz = p->sz;
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -288,7 +297,7 @@ kfork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
-  safestrcpy(np->name, p->name, sizeof(p->name));
+  safestrcpy(np->username, p->username, sizeof(p->username));
 
   pid = np->pid;
 

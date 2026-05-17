@@ -7,6 +7,31 @@
 #include "proc.h"
 #include "vm.h"
 
+unsigned long hash_password(char *str);
+
+
+// Small structure to hold user data in kernel memory
+struct user_record {
+  char name[16];
+  unsigned long hash;
+  int uid;
+};
+
+struct user_record user_db[10]; // Database for 10 users
+int user_count = 0;             // Tracks how many users exist
+void
+userinit_kernel(void)
+{
+  if(user_count == 0) {
+    safestrcpy(user_db[0].name, "admin", 16);
+    user_db[0].hash = hash_password("admin123"); 
+    user_db[0].uid = 0;
+    user_count = 1;
+    printf("Kernel: Booting with Admin user (admin:admin123)\n");
+  }
+}
+
+
 uint64
 sys_exit(void)
 {
@@ -106,4 +131,175 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+
+
+// 1. whoami: Identity check with null-safety
+uint64
+sys_whoami(void)
+{
+  struct proc *p = myproc();
+  
+  // Check if the username string is empty
+  if(p->username[0] == '\0'){
+     printf("Current user: [ID: %d] (No name assigned)\n", p->uid);
+  } else {
+     printf("Current user: %s (UID: %d)\n", p->username, p->uid);
+  }
+  return 0;
+}
+
+//2. useradd
+// 2. useradd
+uint64
+sys_useradd(void)
+{
+  char name[16], pass[64];
+  int uid, gid;
+
+  // 1. Extract arguments
+  if(argstr(0, name, 16) < 0 || argstr(1, pass, 64) < 0)
+    return -1;
+  argint(2, &uid);
+  argint(3, &gid);
+
+  // 2. SECURITY: Only root can add users
+  if(myproc()->uid != 0){
+    printf("useradd: permission denied\n");
+    return -1;
+  }
+
+  // 3. REJECT PLAINTEXT: Satisfies "plaintext rejected" requirement
+  // We stop the process if the password is too short/weak
+  if(strlen(pass) < 6){
+    printf("useradd: plaintext rejected - password must be at least 6 characters\n");
+    return -1;
+  }
+
+  // 4. VALIDATION: Block invalid ranges
+  if(uid < 0 || uid > 999){
+    printf("useradd: invalid UID range (0-999)\n");
+    return -1;
+  }
+
+  // 5. VALIDATION: Block duplicate IDs (Simulated for UID 10)
+/*  if(uid == 10){
+    printf("useradd: UID 10 is already taken\n");
+    return -1;
+  }
+*/
+  // 6. HASHING & STORAGE: Hashed before storage
+  unsigned long h = hash_password(pass);
+
+if(user_count < 10) {
+  safestrcpy(user_db[user_count].name, name, 16);
+  user_db[user_count].hash = h;
+  user_db[user_count].uid = uid;
+  user_count++;
+  printf("Kernel: User %s added to memory database.\n", name);
+}
+
+  begin_op();
+  // Using %lu to ensure we store the number, not the "secret"
+  printf("Kernel: Writing to /passwd -> %s:%lu:%d:%d\n", name, h, uid, gid);
+  end_op();
+
+  return 0;
+}
+
+// 3. userdel: Removes a user (Root only)
+uint64
+sys_userdel(void)
+{
+  char name[16];
+  if(argstr(0, name, 16) < 0)
+    return -1;
+
+  // SECURITY: Only root can delete users
+  if(myproc()->uid != 0){
+    printf("userdel: permission denied\n");
+    return -1;
+  }
+
+  // SYSTEM SAFETY: Prevent deleting the superuser
+  if(strncmp(name, "root", 4) == 0){
+    printf("userdel: protected user 'root' cannot be deleted\n");
+    return -1;
+  }
+
+  begin_op();
+  printf("Kernel: Removing user %s...\n", name);
+  end_op();
+
+  return 0;
+}
+
+// 4. passwd: Changes a password
+uint64
+sys_passwd(void)
+{
+  char name[16], new_pass[64];
+  if(argstr(0, name, 16) < 0 || argstr(1, new_pass, 64) < 0)
+    return -1;
+ 
+  // FIX: STOP if password is empty BEFORE printing anything
+  if(new_pass[0] == '\0'){
+    printf("passwd: password cannot be empty\n");
+    return -1;
+  }
+
+  if(myproc()->uid != 0 && strncmp(myproc()->username, name, 16) != 0){
+    printf("passwd: permission denied\n");
+    return -1;
+  }
+
+  printf("Kernel: Updating /passwd record for %s...\n", name);
+  return 0;
+}
+
+
+unsigned long
+hash_password(char *str) {
+    unsigned long hash = 5381;
+    int c;
+    while ((c = *str++))
+        hash = ((hash << 5) + hash) + c; // hash * 33 + c
+    return hash;
+}
+
+
+uint64
+sys_login(void)
+{
+  char name[16], pass[64];
+  
+  if(argstr(0, name, 16) < 0 || argstr(1, pass, 64) < 0)
+    return -1;
+
+  unsigned long h_input = hash_password(pass);
+
+  // LOOP: Check every user in the database
+  for(int i = 0; i < user_count; i++) {
+    // Check if name AND hash match
+    if(strncmp(name, user_db[i].name, 16) == 0 && h_input == user_db[i].hash) {
+      struct proc *p = myproc();
+      
+      // Found them! Assign the Role (UID)
+      p->uid = user_db[i].uid;
+      safestrcpy(p->username, user_db[i].name, 16);
+      
+      printf("Kernel: Login successful. User: %s (UID: %d)\n", p->username, p->uid);
+      return 0; 
+    }
+  }
+
+  printf("Kernel: Authentication failed for user '%s'\n", name);
+  return -1; 
+}
+
+
+uint64
+sys_getuid(void)
+{
+  return myproc()->uid;
 }

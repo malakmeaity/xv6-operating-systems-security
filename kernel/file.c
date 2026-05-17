@@ -1,3 +1,4 @@
+
 //
 // Support functions for system calls that involve file descriptors.
 //
@@ -12,7 +13,31 @@
 #include "file.h"
 #include "stat.h"
 #include "proc.h"
+// Check if the current process has permission to access the file
+// Returns 1 if allowed, 0 if blocked
+int 
+has_permission(struct inode *ip) {
+  // 1. Admin (UID 0) - Always allow
+  if(myproc()->uid == 0) return 1;
+  
+  // 2. The Owner - Always allow
+  if(myproc()->uid == ip->uid) return 1;
 
+  // 3. SYSTEM TOOLS ONLY (Requirement: Allow execution of sh/ls/cat)
+  // We limit this to the first 35 Inodes (where system tools live)
+  // This prevents Bill from reading Admin's "config.txt" (Inode 36+)
+  if(ip->uid == 0 && ip->inum < 35) {
+    return 1; 
+  }
+  // 4. PHASE 2.4: CROSS-ROLE ACCESS
+  // Doctor (UID 2) can access Patient (UID 1) files
+  if(myproc()->uid == 2 && ip->uid == 1) {
+    return 1;
+  }
+
+  // 5. Otherwise, Block
+  return 0;
+}
 struct devsw devsw[NDEV];
 struct {
   struct spinlock lock;
@@ -106,10 +131,20 @@ filestat(struct file *f, uint64 addr)
 int
 fileread(struct file *f, uint64 addr, int n)
 {
-  int r = 0;
+  int r = 0; // Move all declarations to the VERY TOP
 
   if(f->readable == 0)
     return -1;
+
+  // --- SECURITY CHECK START ---
+  ilock(f->ip);
+  if(has_permission(f->ip) == 0){
+    printf("Security Alert: UID %d denied read access to Inode %d\n", myproc()->uid, f->ip->inum);
+    iunlock(f->ip);
+    return -1;
+  }
+  iunlock(f->ip);
+  // --- SECURITY CHECK END ---
 
   if(f->type == FD_PIPE){
     r = piperead(f->pipe, addr, n);
@@ -128,16 +163,26 @@ fileread(struct file *f, uint64 addr, int n)
 
   return r;
 }
-
 // Write to file f.
 // addr is a user virtual address.
 int
 filewrite(struct file *f, uint64 addr, int n)
 {
-  int r, ret = 0;
+  int r, ret = 0; // Move all declarations to the VERY TOP
+  int i, n1;
 
   if(f->writable == 0)
     return -1;
+
+  // --- SECURITY CHECK START ---
+  ilock(f->ip);
+  if(has_permission(f->ip) == 0){
+    printf("Security Alert: UID %d denied write access to Inode %d\n", myproc()->uid, f->ip->inum);
+    iunlock(f->ip);
+    return -1;
+  }
+  iunlock(f->ip);
+  // --- SECURITY CHECK END ---
 
   if(f->type == FD_PIPE){
     ret = pipewrite(f->pipe, addr, n);
@@ -146,16 +191,11 @@ filewrite(struct file *f, uint64 addr, int n)
       return -1;
     ret = devsw[f->major].write(1, addr, n);
   } else if(f->type == FD_INODE){
-    // write a few blocks at a time to avoid exceeding
-    // the maximum log transaction size, including
-    // i-node, indirect block, allocation blocks,
-    // and 2 blocks of slop for non-aligned writes.
     int max = ((MAXOPBLOCKS-1-1-2) / 2) * BSIZE;
-    int i = 0;
+    i = 0;
     while(i < n){
-      int n1 = n - i;
-      if(n1 > max)
-        n1 = max;
+      n1 = n - i;
+      if(n1 > max) n1 = max;
 
       begin_op();
       ilock(f->ip);
@@ -164,11 +204,8 @@ filewrite(struct file *f, uint64 addr, int n)
       iunlock(f->ip);
       end_op();
 
-      if(r != n1){
-        // error from writei
-        break;
-      }
-      i += r;
+      if(r != n1) break;
+      i += n1;
     }
     ret = (i == n ? n : -1);
   } else {
@@ -177,4 +214,3 @@ filewrite(struct file *f, uint64 addr, int n)
 
   return ret;
 }
-

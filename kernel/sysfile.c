@@ -15,7 +15,7 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
-
+int has_permission(struct inode *ip);
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
 static int
@@ -136,6 +136,16 @@ sys_link(void)
   }
 
   ilock(ip);
+
+  // --- ADD THIS START ---
+ 
+  if(myproc()->uid != 0 && myproc()->uid != ip->uid){
+    printf("Security Alert: UID %d denied open access to Inode %d\n", myproc()->uid, ip->inum);
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+  
   if(ip->type == T_DIR){
     iunlockput(ip);
     end_op();
@@ -327,7 +337,16 @@ sys_open(void)
       end_op();
       return -1;
     }
-    ilock(ip);
+ilock(ip);
+
+    // --- SECURITY CHECK ---
+    if(has_permission(ip) == 0){
+      printf("Security Alert: UID %d denied access to %s\n", myproc()->uid, path);
+      iunlockput(ip); // This unlocks AND puts the inode away
+      end_op();       // Safely end the file operation
+      return -1;      // EXIT the function immediately so it doesn't reach the second iunlock
+    }
+    // --- END OF CHECK ---
     if(ip->type == T_DIR && omode != O_RDONLY){
       iunlockput(ip);
       end_op();
@@ -430,13 +449,13 @@ sys_chdir(void)
   p->cwd = ip;
   return 0;
 }
-
 uint64
 sys_exec(void)
 {
   char path[MAXPATH], *argv[MAXARG];
   int i;
   uint64 uargv, uarg;
+  struct inode *ip;
 
   argaddr(1, &uargv);
   if(argstr(0, path, MAXPATH) < 0) {
@@ -461,6 +480,25 @@ sys_exec(void)
       goto bad;
   }
 
+  // --- SECURITY CHECK START ---
+  begin_op(); 
+  if((ip = namei(path)) == 0){
+    end_op();
+    goto bad;
+  }
+  ilock(ip);
+
+  // CHANGE THIS LINE TO CALL YOUR FUNCTION:
+  if(has_permission(ip) == 0){
+    printf("Security Alert: UID %d denied execution of %s\n", myproc()->uid, path);
+    iunlockput(ip);
+    end_op();
+    goto bad;
+  }
+  
+  iunlockput(ip);
+  end_op();
+  // --- SECURITY CHECK END ---
   int ret = kexec(path, argv);
 
   for(i = 0; i < NELEM(argv) && argv[i] != 0; i++)
@@ -468,9 +506,9 @@ sys_exec(void)
 
   return ret;
 
- bad:
+bad:
   for(i = 0; i < NELEM(argv) && argv[i] != 0; i++)
-    kfree(argv[i]);
+    if(argv[i]) kfree(argv[i]);
   return -1;
 }
 
@@ -501,5 +539,74 @@ sys_pipe(void)
     fileclose(wf);
     return -1;
   }
+  return 0;
+}
+uint64
+sys_chmod(void)
+{
+  char path[MAXPATH];
+  int mode;
+  struct inode *ip;
+  struct proc *p = myproc();
+
+  // Fix: Call them separately to avoid "void value" error
+  argstr(0, path, MAXPATH); 
+  argint(1, &mode);
+
+  begin_op();
+  if((ip = namei(path)) == 0){
+    end_op();
+    return -1;
+  }
+  ilock(ip);
+
+  // SECURITY CHECK: Only Admin (UID 0) or the Owner can change permissions
+  if(p->uid != 0 && p->uid != ip->uid){
+    iunlockput(ip);
+    end_op();
+    return -1; 
+  }
+
+  ip->mode = mode;
+  iupdate(ip); 
+
+  iunlockput(ip);
+  end_op();
+  return 0;
+}
+
+uint64
+sys_chown(void)
+{
+  char path[MAXPATH];
+  int uid, gid;
+  struct inode *ip;
+  struct proc *p = myproc();
+
+  // Fix: Call them separately to avoid "void value" error
+  argstr(0, path, MAXPATH);
+  argint(1, &uid);
+  argint(2, &gid);
+
+  begin_op();
+  if((ip = namei(path)) == 0){
+    end_op();
+    return -1;
+  }
+  ilock(ip);
+
+  // SECURITY CHECK: Only Admin (UID 0) or Owner can change ownership
+  if(p->uid != 0 && p->uid != ip->uid){
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+
+  ip->uid = uid;
+  ip->gid = gid;
+  iupdate(ip); 
+
+  iunlockput(ip);
+  end_op();
   return 0;
 }

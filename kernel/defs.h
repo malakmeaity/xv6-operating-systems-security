@@ -135,6 +135,7 @@ void            argaddr(int, uint64 *);
 int             fetchstr(uint64, char*, int);
 int             fetchaddr(uint64, uint64*);
 void            syscall();
+void 		userinit_kernel(void);
 
 // trap.c
 extern uint     ticks;
@@ -183,3 +184,5 @@ void            virtio_disk_intr(void);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x)/sizeof((x)[0]))
+
+void audit_log(int pid, int uid, uint64 tick);

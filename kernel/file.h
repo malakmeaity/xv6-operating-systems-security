@@ -26,9 +26,14 @@ struct inode {
   short minor;
   short nlink;
   uint size;
+  
+  // ADD THESE THREE LINES:
+  short uid;          // 
+  short gid;          // 
+  uint mode;          // 
+  
   uint addrs[NDIRECT+1];
 };
-
 // map major device number to device functions.
 struct devsw {
   int (*read)(int, uint64, int);

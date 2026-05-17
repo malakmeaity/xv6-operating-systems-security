@@ -28,16 +28,26 @@ struct superblock {
 #define NINDIRECT (BSIZE / sizeof(uint))
 #define MAXFILE (NDIRECT + NINDIRECT)
 
-// On-disk inode structure
 struct dinode {
   short type;           // File type
   short major;          // Major device number (T_DEVICE only)
   short minor;          // Minor device number (T_DEVICE only)
   short nlink;          // Number of links to inode in file system
   uint size;            // Size of file (bytes)
+  
+  // Your Phase 2.1 Additions
+  int uid;              // 4 bytes
+  int gid;              // 4 bytes
+  int mode;             // 4 bytes
+  
   uint addrs[NDIRECT+1];   // Data block addresses
-};
-
+  
+  // REDUCE THIS PADDING
+  // Originally it was likely char padding[12] or [16]. 
+  // We added 12 bytes of data (3 ints * 4 bytes), so we subtract 12 from the old padding.
+  
+  char padding[52];
+} __attribute__((packed));
 // Inodes per block.
 #define IPB           (BSIZE / sizeof(struct dinode))
 

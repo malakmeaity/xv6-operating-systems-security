@@ -202,6 +202,7 @@ ialloc(uint dev, short type)
   int inum;
   struct buf *bp;
   struct dinode *dip;
+  struct proc *p = myproc(); // Get the currently logged-in process [cite: 24]
 
   for(inum = 1; inum < sb.ninodes; inum++){
     bp = bread(dev, IBLOCK(inum, sb));
@@ -209,6 +210,17 @@ ialloc(uint dev, short type)
     if(dip->type == 0){  // a free inode
       memset(dip, 0, sizeof(*dip));
       dip->type = type;
+
+   
+      if(p != 0){
+        dip->uid = p->uid;   // Set file owner to the current user's UID 
+      } else {
+        dip->uid = 0;        // Fallback to ADMIN if no process is found [cite: 14]
+      }
+      dip->gid = 0;          // Default Group ID 
+      dip->mode = 0644;      // Default: Owner(R/W), Group(R), Others(R) 
+     
+
       log_write(bp);   // mark it allocated on the disk
       brelse(bp);
       return iget(dev, inum);
@@ -234,9 +246,13 @@ iupdate(struct inode *ip)
   dip->type = ip->type;
   dip->major = ip->major;
   dip->minor = ip->minor;
-  dip->nlink = ip->nlink;
-  dip->size = ip->size;
-  memmove(dip->addrs, ip->addrs, sizeof(ip->addrs));
+  // Inside iupdate()
+dip->nlink = ip->nlink;
+dip->size = ip->size;
+dip->uid = ip->uid;    
+dip->gid = ip->gid;    
+dip->mode = ip->mode; 
+memmove(dip->addrs, ip->addrs, sizeof(ip->addrs));
   log_write(bp);
   brelse(bp);
 }
@@ -304,16 +320,27 @@ ilock(struct inode *ip)
   if(ip->valid == 0){
     bp = bread(ip->dev, IBLOCK(ip->inum, sb));
     dip = (struct dinode*)bp->data + ip->inum%IPB;
+    
     ip->type = dip->type;
     ip->major = dip->major;
     ip->minor = dip->minor;
     ip->nlink = dip->nlink;
     ip->size = dip->size;
-    memmove(ip->addrs, dip->addrs, sizeof(ip->addrs));
+    
+     
+    ip->uid = dip->uid;    
+    ip->gid = dip->gid;    
+    ip->mode = dip->mode;  
+    
+    memmove(ip->addrs, dip->addrs, sizeof(dip->addrs));
     brelse(bp);
     ip->valid = 1;
-    if(ip->type == 0)
+
+    if(ip->type == 0)      
       panic("ilock: no type");
+
+    
+    printf("Kernel: Loaded Inode %d (UID: %d, Mode: %x)\n", ip->inum, ip->uid, ip->mode); 
   }
 }
 

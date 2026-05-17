@@ -24,6 +24,16 @@ int getpid(void);
 char* sys_sbrk(int,int);
 int pause(int);
 int uptime(void);
+int useradd(char*, char*, int, int); // username, password, uid, gid
+int userdel(char*);
+int passwd(char*, char*);
+int whoami(void);
+int login(char*, char*);
+int getuid(void);
+int chmod(const char*, int);
+int chown(const char*, int, int);
+int audit_read(void);
+
 
 // ulib.c
 int stat(const char*, struct stat*);

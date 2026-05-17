@@ -104,4 +104,7 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+int uid;                     // ADD THIS: User ID (0=Admin, 1=Patient, 2=Doctor)
+int gid;                     // ADD THIS: Group ID
+char username[16];  
 };

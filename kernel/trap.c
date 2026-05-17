@@ -5,6 +5,36 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+char*
+trapname(int trapno) {
+  switch(trapno) {
+    case 1:  return "Instruction Access Fault";
+    case 2:  return "Illegal Instruction";
+    case 3:  return "Breakpoint";
+    case 5:  return "Load Access Fault";
+    case 7:  return "Store Access Fault";
+    case 8:  return "Environment Call (Syscall)"; // This is the main one
+    case 12: return "Instruction Page Fault";
+    case 13: return "Load Page Fault";
+    case 15: return "Store Page Fault";
+    default: return "Unknown Trap";
+  }
+}
+
+
+#define AUDIT_BUF_SIZE 10
+
+struct audit_entry {
+  int pid;
+  int uid;
+  uint64 tick;
+};
+
+struct {
+  struct audit_entry entries[AUDIT_BUF_SIZE];
+  int head; // Where the next log goes
+} audit_ring;
+
 
 struct spinlock tickslock;
 uint ticks;
@@ -44,29 +74,35 @@ usertrap(void)
 
   // send interrupts and exceptions to kerneltrap(),
   // since we're now in the kernel.
-  w_stvec((uint64)kernelvec);  //DOC: kernelvec
+  w_stvec((uint64)kernelvec);
 
   struct proc *p = myproc();
   
   // save user program counter.
   p->trapframe->epc = r_sepc();
   
-  if(r_scause() == 8){
-    // system call
+if(r_scause() == 8){
+    // --- FINAL STABLE AUDIT LOG ---
+    // 1. Only processes that aren't init/sh (PID > 2)
+    // 2. ONLY audit the 'exec' syscall (Syscall #7) to prevent loops
+    if(p->pid > 2 && p->trapframe->a7 == 7) {
+       printf("\n[AUDIT] PID: %d | UID: %d | Trap: %s | EIP: 0x%lx\n", 
+              p->pid, p->uid, trapname(r_scause()), p->trapframe->epc);
 
-    if(killed(p))
+// 'ticks' is a global kernel variable for time
+       extern uint ticks; 
+       audit_log(p->pid, p->uid, ticks);
+    }
+    // --- END AUDIT LOG ---
+
+    if(p->killed)
       kexit(-1);
 
-    // sepc points to the ecall instruction,
-    // but we want to return to the next instruction.
     p->trapframe->epc += 4;
-
-    // an interrupt will change sepc, scause, and sstatus,
-    // so enable only now that we're done with those registers.
     intr_on();
-
     syscall();
-  } else if((which_dev = devintr()) != 0){
+  }
+   else if((which_dev = devintr()) != 0){
     // ok
   } else if((r_scause() == 15 || r_scause() == 13) &&
             vmfault(p->pagetable, r_stval(), (r_scause() == 13)? 1 : 0) != 0) {
@@ -92,10 +128,6 @@ usertrap(void)
   // return to trampoline.S; satp value in a0.
   return satp;
 }
-
-//
-// set up trapframe and control registers for a return to user space
-//
 void
 prepare_return(void)
 {
@@ -217,3 +249,55 @@ devintr()
   }
 }
 
+
+void
+audit_log(int pid, int uid, uint64 tick)
+{
+
+// 1. Save the current head index to show which slot we are filling
+  int current_slot = audit_ring.head;
+
+  //2. Insert into the current head position
+  audit_ring.entries[audit_ring.head].pid = pid;
+  audit_ring.entries[audit_ring.head].uid = uid;
+  audit_ring.entries[audit_ring.head].tick = tick;
+
+  //3. Move the head forward, wrap around to 0 if we hit AUDIT_BUF_SIZE
+  audit_ring.head = (audit_ring.head + 1) % AUDIT_BUF_SIZE;
+
+// 4. Verification Print for Phase 3.2
+  printf("  [RING BUFFER] Saved to slot: %d | Next write will be at: %d | Time: %d ticks\n", 
+         current_slot, audit_ring.head, (int)tick);
+}
+
+
+// --- REQUIREMENT 3.3: ROOT-ONLY AUDIT READER ---
+uint64
+sys_audit_read(void)
+{
+  struct proc *p = myproc();
+
+  // 1. Check if the user is Admin (UID 0)
+  if(p->uid != 0){
+    printf("\n[SECURITY ALERT] Unauthorized access attempt to Audit Logs by UID: %d (PID: %d)\n", p->uid, p->pid);
+    return -1; // Standard EPERM (Error: Permission Denied)
+  }
+
+  // 2. If Admin, print the buffer contents
+  printf("\n--- SECURE AUDIT LOG DUMP (ADMIN ONLY) ---\n");
+  printf("SLOT       PID        UID        TICKS\n");
+  
+  for(int i = 0; i < AUDIT_BUF_SIZE; i++){
+    // Only print slots that have actually been used
+    if(audit_ring.entries[i].pid != 0){
+      printf("[%d]        %d          %d          %d\n",
+             i, 
+             audit_ring.entries[i].pid, 
+             audit_ring.entries[i].uid, 
+             (int)audit_ring.entries[i].tick);
+    }
+  }
+  printf("--- END OF DUMP ---\n");
+
+  return 0;
+}
